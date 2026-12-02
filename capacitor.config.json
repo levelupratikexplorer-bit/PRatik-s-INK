@@ -1,0 +1,9 @@
+{
+  "appId": "com.pratiksink.app",
+  "appName": "PRATIK'S INK",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "android": {
+    "backgroundColor": "#101113"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "PRATIK'S INK",
+  "description": "Digital note-taking, handwriting, freeform canvas, and PDF annotation workspace engineered for stylus and tablet workflows.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
