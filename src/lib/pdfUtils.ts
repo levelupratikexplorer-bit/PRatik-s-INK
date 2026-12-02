@@ -154,6 +154,109 @@ export function createSampleStudyPdfBytes(): ArrayBuffer {
   return doc.output('arraybuffer');
 }
 
+export async function buildDocumentPdfBlob(options: {
+  doc: InkDocument;
+  pageIndices?: number[];
+  scaleFactor?: number;
+  includeBackground?: boolean;
+  pdfBytes?: ArrayBuffer | null;
+}): Promise<Blob> {
+  const {
+    doc,
+    pageIndices = doc.pages.map((_, idx) => idx),
+    scaleFactor = 2,
+    includeBackground = true,
+    pdfBytes,
+  } = options;
+
+  let pdfProxy: pdfjsLib.PDFDocumentProxy | null = null;
+  if (doc.kind === 'pdf' && pdfBytes) {
+    pdfProxy = await loadPdfDocument(pdfBytes);
+  }
+
+  // Handle Mind Map export cleanly on a landscape A4 sheet
+  if (doc.kind === 'mindmap' || doc.pages.length === 0) {
+    const outPdf = new jsPDF({
+      orientation: 'landscape',
+      unit: 'px',
+      format: [1120, 790],
+      hotfixes: ['px_scaling'],
+    });
+    outPdf.setFillColor(255, 255, 255);
+    outPdf.rect(0, 0, 1120, 790, 'F');
+    outPdf.setTextColor(15, 23, 42);
+    outPdf.setFont('helvetica', 'bold');
+    outPdf.setFontSize(22);
+    outPdf.text(doc.title, 48, 56);
+    if (doc.mindMapData) {
+      doc.mindMapData.edges.forEach((edge) => {
+        const from = doc.mindMapData?.nodes.find((n) => n.id === edge.fromId);
+        const to = doc.mindMapData?.nodes.find((n) => n.id === edge.toId);
+        if (from && to) {
+          outPdf.setDrawColor(148, 163, 184);
+          outPdf.line(from.x + 80, from.y + 40, to.x + 80, to.y + 40);
+        }
+      });
+      doc.mindMapData.nodes.forEach((node) => {
+        outPdf.setFillColor(238, 242, 255);
+        outPdf.setDrawColor(79, 110, 247);
+        outPdf.roundedRect(node.x, node.y + 18, 160, 44, 8, 8, 'FD');
+        outPdf.setTextColor(15, 23, 42);
+        outPdf.setFontSize(11);
+        outPdf.text(node.text.slice(0, 28), node.x + 12, node.y + 44);
+      });
+    }
+    return outPdf.output('blob');
+  }
+
+  const targetPages = pageIndices
+    .map((idx) => doc.pages[idx])
+    .filter((p): p is NotebookPage => Boolean(p));
+
+  const firstDims = getPaperDimensions(targetPages[0].paper.size, targetPages[0].paper.orientation);
+  const outPdf = new jsPDF({
+    orientation: firstDims.width > firstDims.height ? 'landscape' : 'portrait',
+    unit: 'px',
+    format: [firstDims.width, firstDims.height],
+    hotfixes: ['px_scaling'],
+  });
+
+  for (let i = 0; i < pageIndices.length; i++) {
+    const idx = pageIndices[i];
+    const page = doc.pages[idx];
+    if (!page) continue;
+    const dims = getPaperDimensions(page.paper.size, page.paper.orientation);
+    if (i > 0) {
+      outPdf.addPage([dims.width, dims.height], dims.width > dims.height ? 'landscape' : 'portrait');
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(dims.width * scaleFactor);
+    canvas.height = Math.round(dims.height * scaleFactor);
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.scale(scaleFactor, scaleFactor);
+      let pdfBg: HTMLCanvasElement | null = null;
+      if (pdfProxy && idx + 1 <= pdfProxy.numPages) {
+        pdfBg = await renderPdfPageToOffscreenCanvas(pdfProxy, idx + 1, dims.width, dims.height);
+      }
+      if (!includeBackground && !pdfBg) {
+        const transparentPage: NotebookPage = {
+          ...page,
+          paper: { ...page.paper, template: 'blank', backgroundColor: '#FFFFFF' },
+        };
+        renderFullPageToCanvas(ctx, transparentPage);
+      } else {
+        renderFullPageToCanvas(ctx, page, { pdfBackgroundCanvas: pdfBg });
+      }
+      const imgData = canvas.toDataURL('image/jpeg', 0.92);
+      outPdf.addImage(imgData, 'JPEG', 0, 0, dims.width, dims.height);
+    }
+  }
+
+  return outPdf.output('blob');
+}
+
 export async function exportDocumentPages(options: {
   doc: InkDocument;
   format: 'pdf' | 'png' | 'jpeg' | 'json';
@@ -171,6 +274,18 @@ export async function exportDocumentPages(options: {
     return;
   }
 
+  if (format === 'pdf') {
+    const pdfBlob = await buildDocumentPdfBlob({
+      doc,
+      pageIndices,
+      scaleFactor,
+      includeBackground,
+      pdfBytes,
+    });
+    triggerDownload(pdfBlob, `${safeTitle}.pdf`);
+    return;
+  }
+
   let pdfProxy: pdfjsLib.PDFDocumentProxy | null = null;
   if (doc.kind === 'pdf' && pdfBytes) {
     pdfProxy = await loadPdfDocument(pdfBytes);
@@ -182,71 +297,37 @@ export async function exportDocumentPages(options: {
 
   if (targetPages.length === 0) return;
 
-  const renderSinglePage = async (page: NotebookPage, idxInDoc: number): Promise<HTMLCanvasElement> => {
-    const dims = getPaperDimensions(page.paper.size, page.paper.orientation);
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.round(dims.width * scaleFactor);
-    canvas.height = Math.round(dims.height * scaleFactor);
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return canvas;
-
-    ctx.scale(scaleFactor, scaleFactor);
-
-    let pdfBg: HTMLCanvasElement | null = null;
-    if (pdfProxy && idxInDoc + 1 <= pdfProxy.numPages) {
-      pdfBg = await renderPdfPageToOffscreenCanvas(pdfProxy, idxInDoc + 1, dims.width, dims.height);
-    }
-
-    if (!includeBackground && !pdfBg) {
-      const transparentPage: NotebookPage = {
-        ...page,
-        paper: { ...page.paper, template: 'blank', backgroundColor: '#FFFFFF' },
-      };
-      renderFullPageToCanvas(ctx, transparentPage);
-    } else {
-      renderFullPageToCanvas(ctx, page, { pdfBackgroundCanvas: pdfBg });
-    }
-    return canvas;
-  };
-
-  if (format === 'png' || format === 'jpeg') {
-    const mime = format === 'png' ? 'image/png' : 'image/jpeg';
-    const ext = format === 'png' ? 'png' : 'jpg';
-    for (let i = 0; i < pageIndices.length; i++) {
-      const idx = pageIndices[i];
-      const page = doc.pages[idx];
-      if (!page) continue;
-      const canvas = await renderSinglePage(page, idx);
-      const dataUrl = canvas.toDataURL(mime, 0.94);
-      const suffix = pageIndices.length > 1 ? `-page-${idx + 1}` : '';
-      triggerDataUrlDownload(dataUrl, `${safeTitle}${suffix}.${ext}`);
-    }
-    return;
-  }
-
-  // Multi-page PDF export via jsPDF
-  const firstDims = getPaperDimensions(targetPages[0].paper.size, targetPages[0].paper.orientation);
-  const outPdf = new jsPDF({
-    orientation: firstDims.width > firstDims.height ? 'landscape' : 'portrait',
-    unit: 'px',
-    format: [firstDims.width, firstDims.height],
-    hotfixes: ['px_scaling'],
-  });
-
+  const mime = format === 'png' ? 'image/png' : 'image/jpeg';
+  const ext = format === 'png' ? 'png' : 'jpg';
   for (let i = 0; i < pageIndices.length; i++) {
     const idx = pageIndices[i];
     const page = doc.pages[idx];
     if (!page) continue;
     const dims = getPaperDimensions(page.paper.size, page.paper.orientation);
-    if (i > 0) {
-      outPdf.addPage([dims.width, dims.height], dims.width > dims.height ? 'landscape' : 'portrait');
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(dims.width * scaleFactor);
+    canvas.height = Math.round(dims.height * scaleFactor);
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.scale(scaleFactor, scaleFactor);
+      let pdfBg: HTMLCanvasElement | null = null;
+      if (pdfProxy && idx + 1 <= pdfProxy.numPages) {
+        pdfBg = await renderPdfPageToOffscreenCanvas(pdfProxy, idx + 1, dims.width, dims.height);
+      }
+      if (!includeBackground && !pdfBg) {
+        const transparentPage: NotebookPage = {
+          ...page,
+          paper: { ...page.paper, template: 'blank', backgroundColor: '#FFFFFF' },
+        };
+        renderFullPageToCanvas(ctx, transparentPage);
+      } else {
+        renderFullPageToCanvas(ctx, page, { pdfBackgroundCanvas: pdfBg });
+      }
     }
-    const canvas = await renderSinglePage(page, idx);
-    const imgData = canvas.toDataURL('image/jpeg', 0.92);
-    outPdf.addImage(imgData, 'JPEG', 0, 0, dims.width, dims.height);
+    const dataUrl = canvas.toDataURL(mime, 0.94);
+    const suffix = pageIndices.length > 1 ? `-page-${idx + 1}` : '';
+    triggerDataUrlDownload(dataUrl, `${safeTitle}${suffix}.${ext}`);
   }
-
-  outPdf.save(`${safeTitle}.pdf`);
 }
 
 function triggerDownload(blob: Blob, filename: string) {

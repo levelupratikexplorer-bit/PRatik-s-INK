@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, Download, FileText, Image as ImageIcon, Printer, Share2, X } from 'lucide-react';
+import { Check, CloudUpload, Download, FileText, Image as ImageIcon, Printer, Share2, X } from 'lucide-react';
 import { InkDocument } from '../types/ink';
 import { exportDocumentPages } from '../lib/pdfUtils';
 
@@ -8,6 +8,7 @@ interface ExportModalProps {
   doc: InkDocument | null;
   currentPageIndex: number;
   pdfBytes?: ArrayBuffer | null;
+  onSaveToGoogleDrive?: (doc: InkDocument) => void;
   onClose: () => void;
   onNotify: (msg: string) => void;
 }
@@ -17,6 +18,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   doc,
   currentPageIndex,
   pdfBytes,
+  onSaveToGoogleDrive,
   onClose,
   onNotify,
 }) => {
@@ -219,8 +221,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             </div>
           )}
 
-          {/* Quick Share / Print row */}
-          <div className="flex items-center gap-2 pt-1">
+          {/* Quick Share / Print / Google Drive row */}
+          <div className="flex flex-wrap items-center gap-2 pt-1">
             <button
               onClick={handleShare}
               className="flex-1 py-2.5 px-3 rounded-lg bg-[var(--bg-main)] border border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)] text-xs font-medium flex items-center justify-center gap-2"
@@ -235,6 +237,18 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               <Printer className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
               Print Page
             </button>
+            {onSaveToGoogleDrive && (
+              <button
+                onClick={() => {
+                  onClose();
+                  onSaveToGoogleDrive(doc);
+                }}
+                className="w-full sm:w-auto flex-1 py-2.5 px-3 rounded-lg bg-[var(--accent-soft)] border border-[var(--accent)]/30 hover:bg-[var(--accent)]/15 text-xs font-semibold text-[var(--accent)] flex items-center justify-center gap-2"
+              >
+                <CloudUpload className="w-3.5 h-3.5" />
+                Save to Google Drive
+              </button>
+            )}
           </div>
         </div>
 

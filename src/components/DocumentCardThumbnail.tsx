@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { Star } from 'lucide-react';
+import { Cloud, Lock, Star } from 'lucide-react';
 import { InkDocument } from '../types/ink';
 import { renderFullPageToCanvas } from '../lib/inkRenderer';
 import { getPaperDimensions } from '../lib/paperTemplates';
@@ -7,6 +7,7 @@ import { CoverArtwork } from './CoverArtwork';
 
 interface DocumentCardThumbnailProps {
   doc: InkDocument;
+  isUnlocked?: boolean;
   onToggleStar?: (e: React.MouseEvent) => void;
   showCoverOnly?: boolean;
   className?: string;
@@ -14,15 +15,17 @@ interface DocumentCardThumbnailProps {
 
 export const DocumentCardThumbnail: React.FC<DocumentCardThumbnailProps> = ({
   doc,
+  isUnlocked = false,
   onToggleStar,
   showCoverOnly = false,
   className = '',
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const firstPage = doc.pages[0];
+  const isLockedHidden = Boolean(doc.passwordHash && !isUnlocked);
 
   useEffect(() => {
-    if (showCoverOnly || doc.kind === 'mindmap' || !firstPage) return;
+    if (showCoverOnly || isLockedHidden || doc.kind === 'mindmap' || !firstPage) return;
     const c = canvasRef.current;
     if (!c) return;
     const ctx = c.getContext('2d');
@@ -51,7 +54,7 @@ export const DocumentCardThumbnail: React.FC<DocumentCardThumbnailProps> = ({
     }
 
     ctx.restore();
-  }, [doc, firstPage, showCoverOnly]);
+  }, [doc, firstPage, isLockedHidden, showCoverOnly]);
 
   const cornerStar = onToggleStar && (
     <button
@@ -70,6 +73,35 @@ export const DocumentCardThumbnail: React.FC<DocumentCardThumbnailProps> = ({
     </button>
   );
 
+  const driveBadge = doc.driveSyncedAt && (
+    <span
+      title="Saved to Google Drive"
+      className="absolute bottom-2 right-2 z-10 w-6 h-6 rounded-full bg-white/90 dark:bg-slate-900/90 border border-[var(--border-subtle)] flex items-center justify-center shadow-sm"
+    >
+      <Cloud className="w-3 h-3 text-[var(--accent)]" />
+    </span>
+  );
+
+  if (isLockedHidden) {
+    return (
+      <div
+        className={`relative aspect-[3/4] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-gradient-to-br from-slate-800 via-slate-900 to-slate-950 text-white shadow-sm flex flex-col items-center justify-center p-4 text-center ${className}`}
+      >
+        <div className="w-11 h-11 rounded-2xl bg-white/10 border border-white/15 flex items-center justify-center mb-2.5">
+          <Lock className="w-5 h-5 text-sky-300" />
+        </div>
+        <div className="text-[11px] font-semibold tracking-wide uppercase text-sky-200">
+          Password Locked
+        </div>
+        <div className="text-[10px] text-white/60 mt-1 line-clamp-1 max-w-full">
+          Click to unlock
+        </div>
+        {cornerStar}
+        {driveBadge}
+      </div>
+    );
+  }
+
   if (showCoverOnly) {
     return (
       <div className={`relative ${className}`}>
@@ -81,6 +113,7 @@ export const DocumentCardThumbnail: React.FC<DocumentCardThumbnailProps> = ({
           className="w-full h-full rounded-xl shadow-sm"
         />
         {cornerStar}
+        {driveBadge}
       </div>
     );
   }
@@ -142,6 +175,7 @@ export const DocumentCardThumbnail: React.FC<DocumentCardThumbnailProps> = ({
           ))}
         </svg>
         {cornerStar}
+        {driveBadge}
       </div>
     );
   }
@@ -156,7 +190,16 @@ export const DocumentCardThumbnail: React.FC<DocumentCardThumbnailProps> = ({
           PINNED
         </span>
       )}
+      {doc.passwordHash && (
+        <span
+          title="Password Protected (Unlocked this session)"
+          className="absolute bottom-2 left-2 w-6 h-6 rounded-full bg-emerald-500/90 text-white flex items-center justify-center shadow-sm"
+        >
+          <Lock className="w-3 h-3" />
+        </span>
+      )}
       {cornerStar}
+      {driveBadge}
     </div>
   );
 };

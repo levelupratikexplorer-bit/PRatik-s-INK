@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { User } from 'firebase/auth';
 import {
   BookOpen,
   BookOpenCheck,
   Clock,
+  Cloud,
   FileText,
   Folder,
   GitBranch,
@@ -70,6 +72,20 @@ import { RecordingsView } from './components/RecordingsView';
 import { WebClipperModal } from './components/WebClipperModal';
 import { ExportModal } from './components/ExportModal';
 import { DocumentCardThumbnail } from './components/DocumentCardThumbnail';
+import { ContextTarget } from './components/LibraryContextDialogs';
+import {
+  GoogleSignInButton,
+  PasswordLockModal,
+  PasswordModalRequest,
+  WorkspaceLockScreen,
+} from './components/PasswordProtectionModals';
+import { GoogleDriveModal } from './components/GoogleDriveModal';
+import {
+  getAccessToken,
+  initGoogleAuth,
+  signInWithGoogle,
+  signOutGoogle,
+} from './lib/googleDrive';
 
 interface ToastState {
   message: string;
@@ -121,10 +137,21 @@ export default function App() {
     onConfirm: () => void;
   } | null>(null);
 
-  // PIN Security Lock
+  // Workspace & Document/Folder Password Protection (session unlocks kept in memory only)
   const [pinUnlocked, setPinUnlocked] = useState(false);
-  const [pinAttempt, setPinAttempt] = useState('');
-  const [pinError, setPinError] = useState(false);
+  const [unlockedDocIds, setUnlockedDocIds] = useState<string[]>([]);
+  const [unlockedFolderIds, setUnlockedFolderIds] = useState<string[]>([]);
+  const [passwordModalRequest, setPasswordModalRequest] = useState<PasswordModalRequest | null>(null);
+
+  // Google Sign-In & Drive State (OAuth access token kept in memory inside googleDrive.ts)
+  const [googleUser, setGoogleUser] = useState<User | null>(null);
+  const [googleNeedsAuth, setGoogleNeedsAuth] = useState(true);
+  const [signingInGoogle, setSigningInGoogle] = useState(false);
+  const [driveModalState, setDriveModalState] = useState<{
+    open: boolean;
+    tab: 'save-doc' | 'vault';
+    targetDoc: InkDocument | null;
+  }>({ open: false, tab: 'vault', targetDoc: null });
 
   const pdfInputRef = useRef<HTMLInputElement>(null);
 
@@ -178,6 +205,47 @@ export default function App() {
     });
   }, [documents.length, recordings.length]);
 
+  // Initialize Firebase Google Auth state listener
+  useEffect(() => {
+    const unsubscribe = initGoogleAuth(
+      (user) => {
+        setGoogleUser(user);
+        setGoogleNeedsAuth(false);
+      },
+      (cachedUser) => {
+        setGoogleUser(cachedUser);
+        setGoogleNeedsAuth(true);
+      }
+    );
+    return () => unsubscribe();
+  }, []);
+
+  // Auto-lock workspace & sensitive notes after configured inactivity timeout
+  useEffect(() => {
+    const mins = settings.autoLockMinutes || 0;
+    const hasWorkspaceLock =
+      settings.pinLockEnabled &&
+      (Boolean(settings.appPasswordHash) || settings.pinCode.length === 4);
+    if (!hasWorkspaceLock || !pinUnlocked || mins <= 0) return;
+
+    let timer: number | null = null;
+    const resetTimer = () => {
+      if (timer) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        setPinUnlocked(false);
+        setUnlockedDocIds([]);
+        setUnlockedFolderIds([]);
+      }, mins * 60 * 1000);
+    };
+    const events = ['pointerdown', 'keydown', 'wheel', 'touchstart'];
+    events.forEach((ev) => window.addEventListener(ev, resetTimer, { passive: true }));
+    resetTimer();
+    return () => {
+      if (timer) window.clearTimeout(timer);
+      events.forEach((ev) => window.removeEventListener(ev, resetTimer));
+    };
+  }, [settings.autoLockMinutes, settings.pinLockEnabled, settings.appPasswordHash, settings.pinCode, pinUnlocked]);
+
   // Cmd+K / Ctrl+K quick search
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -203,39 +271,98 @@ export default function App() {
     [folders, activeWorkspaceId]
   );
 
-  // Open document in multi-tab editor
+  const requireDocUnlocked = (doc: InkDocument, onProceed: () => void) => {
+    if (doc.passwordHash && doc.passwordSalt && !unlockedDocIds.includes(doc.id)) {
+      setPasswordModalRequest({
+        mode: 'unlock',
+        targetKind: 'doc',
+        targetId: doc.id,
+        targetTitle: doc.title,
+        hasPassword: true,
+        passwordHash: doc.passwordHash,
+        passwordSalt: doc.passwordSalt,
+        passwordHint: doc.passwordHint,
+        onUnlocked: () => {
+          setUnlockedDocIds((prev) => (prev.includes(doc.id) ? prev : [...prev, doc.id]));
+          onProceed();
+        },
+      });
+      return;
+    }
+    onProceed();
+  };
+
+  const requireFolderUnlocked = (folderId: string | null, onProceed: () => void) => {
+    if (!folderId) {
+      onProceed();
+      return;
+    }
+    const folder = folders.find((f) => f.id === folderId);
+    if (folder?.passwordHash && folder.passwordSalt && !unlockedFolderIds.includes(folder.id)) {
+      setPasswordModalRequest({
+        mode: 'unlock',
+        targetKind: 'folder',
+        targetId: folder.id,
+        targetTitle: folder.name,
+        hasPassword: true,
+        passwordHash: folder.passwordHash,
+        passwordSalt: folder.passwordSalt,
+        passwordHint: folder.passwordHint,
+        onUnlocked: () => {
+          setUnlockedFolderIds((prev) =>
+            prev.includes(folder.id) ? prev : [...prev, folder.id]
+          );
+          onProceed();
+        },
+      });
+      return;
+    }
+    onProceed();
+  };
+
+  const handleOpenFolderSafe = (folderId: string | null) => {
+    requireFolderUnlocked(folderId, () => {
+      setSelectedFolderId(folderId);
+    });
+  };
+
+  // Open document in multi-tab editor (gated by document password if protected)
   const handleOpenDoc = (id: string) => {
     const target = documents.find((d) => d.id === id);
     if (!target) return;
-    const updated = { ...target, lastOpenedAt: Date.now() };
-    setDocuments((prev) => prev.map((d) => (d.id === id ? updated : d)));
-    saveDocument(updated);
-    setOpenTabs((prev) =>
-      prev.some((t) => t.docId === id) ? prev : [...prev, { id: createDocId('tab'), docId: id }]
-    );
-    setActiveTabDocId(id);
+    requireDocUnlocked(target, () => {
+      const updated = { ...target, lastOpenedAt: Date.now() };
+      setDocuments((prev) => prev.map((d) => (d.id === id ? updated : d)));
+      saveDocument(updated);
+      setOpenTabs((prev) =>
+        prev.some((t) => t.docId === id) ? prev : [...prev, { id: createDocId('tab'), docId: id }]
+      );
+      setActiveTabDocId(id);
+    });
   };
 
-  // Open second document into Split Screen alongside active (or open primary first)
+  // Open second document into Split Screen alongside active (gated by document password)
   const handleOpenSplitDoc = (id: string) => {
     const target = documents.find((d) => d.id === id);
     if (!target) return;
-    const updated = { ...target, lastOpenedAt: Date.now() };
-    setDocuments((prev) => prev.map((d) => (d.id === id ? updated : d)));
-    saveDocument(updated);
-    setOpenTabs((prev) =>
-      prev.some((t) => t.docId === id) ? prev : [...prev, { id: createDocId('tab'), docId: id }]
-    );
+    requireDocUnlocked(target, () => {
+      const updated = { ...target, lastOpenedAt: Date.now() };
+      setDocuments((prev) => prev.map((d) => (d.id === id ? updated : d)));
+      saveDocument(updated);
+      setOpenTabs((prev) =>
+        prev.some((t) => t.docId === id) ? prev : [...prev, { id: createDocId('tab'), docId: id }]
+      );
 
-    if (activeTabDocId && activeTabDocId !== id) {
-      setSplitDocId(id);
-    } else {
-      const other = workspaceDocs.find((d) => !d.trashed && d.id !== id);
-      setActiveTabDocId(id);
-      if (other) {
-        setSplitDocId(other.id);
+      if (activeTabDocId && activeTabDocId !== id) {
+        setSplitDocId(id);
+      } else {
+        const other = workspaceDocs.find((d) => !d.trashed && d.id !== id && !d.passwordHash);
+        setActiveTabDocId(id);
+        if (other) {
+          setSplitDocId(other.id);
+        }
       }
-    }
+    });
   };
 
   const handleCloseTab = (docId: string) => {
@@ -595,18 +722,22 @@ export default function App() {
   const handleDuplicateDoc = (id: string) => {
     const target = documents.find((d) => d.id === id);
     if (!target) return;
-    const now = Date.now();
-    const copy: InkDocument = {
-      ...structuredClone(target),
-      id: createDocId(target.kind),
-      title: `${target.title} (Copy)`,
-      createdAt: now,
-      updatedAt: now,
-      lastOpenedAt: now,
-    };
-    setDocuments((prev) => [copy, ...prev]);
-    saveDocument(copy);
-    notify(`Duplicated "${target.title}"`);
+    requireDocUnlocked(target, () => {
+      const now = Date.now();
+      const copy: InkDocument = {
+        ...structuredClone(target),
+        id: createDocId(target.kind),
+        title: `${target.title} (Copy)`,
+        driveFileId: undefined,
+        driveSyncedAt: undefined,
+        createdAt: now,
+        updatedAt: now,
+        lastOpenedAt: now,
+      };
+      setDocuments((prev) => [copy, ...prev]);
+      saveDocument(copy);
+      notify(`Duplicated "${target.title}"`);
+    });
   };
 
   const handleTrashDoc = (id: string) => {
@@ -672,8 +803,189 @@ export default function App() {
   };
 
   const handleOpenExportDoc = async (doc: InkDocument) => {
-    const pdfBytes = doc.pdfDataKey ? await getPdfBytes(doc.pdfDataKey) : null;
-    setExportModalState({ doc, pdfBytes });
+    requireDocUnlocked(doc, async () => {
+      const pdfBytes = doc.pdfDataKey ? await getPdfBytes(doc.pdfDataKey) : null;
+      setExportModalState({ doc, pdfBytes });
+    });
+  };
+
+  const handleOpenGoogleDriveForDoc = (doc: InkDocument) => {
+    requireDocUnlocked(doc, () => {
+      setDriveModalState({ open: true, tab: 'save-doc', targetDoc: doc });
+    });
+  };
+
+  const handleManagePasswordForTarget = (target: ContextTarget) => {
+    if (target.kind === 'doc') {
+      setPasswordModalRequest({
+        mode: 'manage',
+        targetKind: 'doc',
+        targetId: target.doc.id,
+        targetTitle: target.doc.title,
+        hasPassword: Boolean(target.doc.passwordHash),
+        passwordHash: target.doc.passwordHash,
+        passwordSalt: target.doc.passwordSalt,
+        passwordHint: target.doc.passwordHint,
+      });
+    } else {
+      setPasswordModalRequest({
+        mode: 'manage',
+        targetKind: 'folder',
+        targetId: target.folder.id,
+        targetTitle: target.folder.name,
+        hasPassword: Boolean(target.folder.passwordHash),
+        passwordHash: target.folder.passwordHash,
+        passwordSalt: target.folder.passwordSalt,
+        passwordHint: target.folder.passwordHint,
+      });
+    }
+  };
+
+  const handleManageWorkspacePassword = () => {
+    setPasswordModalRequest({
+      mode: 'setup-workspace',
+      targetKind: 'workspace',
+      targetId: 'workspace',
+      targetTitle: "PRATIK'S INK Workspace",
+      hasPassword: Boolean(settings.appPasswordHash),
+      passwordHash: settings.appPasswordHash,
+      passwordSalt: settings.appPasswordSalt,
+      passwordHint: settings.appPasswordHint,
+    });
+  };
+
+  const handleSavePassword = ({
+    targetKind,
+    targetId,
+    hash,
+    salt,
+    hint,
+  }: {
+    targetKind: 'doc' | 'folder' | 'workspace';
+    targetId: string;
+    hash: string;
+    salt: string;
+    hint?: string;
+  }) => {
+    if (targetKind === 'workspace') {
+      const next: AppSettings = {
+        ...settings,
+        lockMode: 'password',
+        pinLockEnabled: true,
+        appPasswordHash: hash,
+        appPasswordSalt: salt,
+        appPasswordHint: hint,
+      };
+      setSettings(next);
+      saveSettings(next);
+      setPinUnlocked(true);
+      notify('Workspace password protection enabled.');
+      return;
+    }
+    if (targetKind === 'doc') {
+      const doc = documents.find((d) => d.id === targetId);
+      if (doc) {
+        handleUpdateDoc({
+          ...doc,
+          passwordHash: hash,
+          passwordSalt: salt,
+          passwordHint: hint,
+          updatedAt: Date.now(),
+        });
+        setUnlockedDocIds((prev) => prev.filter((id) => id !== targetId));
+        if (activeTabDocId === targetId || splitDocId === targetId) {
+          handleCloseTab(targetId);
+        }
+        notify(`Password protection applied to "${doc.title}".`);
+      }
+      return;
+    }
+    const folder = folders.find((f) => f.id === targetId);
+    if (folder) {
+      handleUpdateFolder({
+        ...folder,
+        passwordHash: hash,
+        passwordSalt: salt,
+        passwordHint: hint,
+      });
+      setUnlockedFolderIds((prev) => prev.filter((id) => id !== targetId));
+      if (selectedFolderId === targetId) setSelectedFolderId(null);
+      notify(`Password protection applied to folder "${folder.name}".`);
+    }
+  };
+
+  const handleRemovePassword = (
+    targetKind: 'doc' | 'folder' | 'workspace',
+    targetId: string
+  ) => {
+    if (targetKind === 'workspace') {
+      const next: AppSettings = {
+        ...settings,
+        pinLockEnabled: false,
+        appPasswordHash: undefined,
+        appPasswordSalt: undefined,
+        appPasswordHint: undefined,
+      };
+      setSettings(next);
+      saveSettings(next);
+      notify('Workspace password protection removed.');
+      return;
+    }
+    if (targetKind === 'doc') {
+      const doc = documents.find((d) => d.id === targetId);
+      if (doc) {
+        handleUpdateDoc({
+          ...doc,
+          passwordHash: undefined,
+          passwordSalt: undefined,
+          passwordHint: undefined,
+          updatedAt: Date.now(),
+        });
+        notify(`Removed password lock from "${doc.title}".`);
+      }
+      return;
+    }
+    const folder = folders.find((f) => f.id === targetId);
+    if (folder) {
+      handleUpdateFolder({
+        ...folder,
+        passwordHash: undefined,
+        passwordSalt: undefined,
+        passwordHint: undefined,
+      });
+      notify(`Removed password lock from folder "${folder.name}".`);
+    }
+  };
+
+  const handleGoogleSignInAction = async (): Promise<string | null> => {
+    setSigningInGoogle(true);
+    try {
+      const res = await signInWithGoogle();
+      setGoogleUser(res.user);
+      setGoogleNeedsAuth(false);
+      const nextSettings: AppSettings = {
+        ...settings,
+        userName: res.user.displayName || settings.userName,
+        userEmail: res.user.email || settings.userEmail,
+        syncEnabled: true,
+      };
+      setSettings(nextSettings);
+      saveSettings(nextSettings);
+      notify(`Signed in with Google (${res.user.email || 'Connected'})`);
+      return res.accessToken;
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Google Sign-In was cancelled or failed.');
+      return null;
+    } finally {
+      setSigningInGoogle(false);
+    }
+  };
+
+  const handleGoogleSignOutAction = async () => {
+    await signOutGoogle();
+    setGoogleUser(null);
+    setGoogleNeedsAuth(true);
+    notify('Signed out of Google Drive.');
   };
 
   const handleSaveDeck = (deck: FlashcardDeck) => {
@@ -753,70 +1065,26 @@ export default function App() {
     handleCreateDoc(doc);
   };
 
-  // Security PIN Lock Screen
-  if (!loading && settings.pinLockEnabled && settings.pinCode.length === 4 && !pinUnlocked) {
-    const pressDigit = (d: string) => {
-      const next = (pinAttempt + d).slice(0, 4);
-      setPinAttempt(next);
-      setPinError(false);
-      if (next.length === 4) {
-        if (next === settings.pinCode) {
-          setPinUnlocked(true);
-          setPinAttempt('');
-        } else {
-          setPinError(true);
-          setTimeout(() => setPinAttempt(''), 360);
-        }
-      }
-    };
+  const hasWorkspaceLock =
+    settings.pinLockEnabled &&
+    (Boolean(settings.appPasswordHash) || settings.pinCode.length === 4);
+
+  // Security Lock Screen (Password or 4-Digit PIN)
+  if (!loading && hasWorkspaceLock && !pinUnlocked) {
     return (
-      <div className="min-h-screen bg-[var(--bg-main)] text-[var(--text-primary)] flex items-center justify-center p-6">
-        <div className="w-full max-w-xs rounded-3xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] p-6 text-center space-y-5 shadow-2xl">
-          <div className="w-12 h-12 mx-auto rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)] flex items-center justify-center">
-            <Lock className="w-5 h-5" />
-          </div>
-          <div>
-            <h1 className="font-display font-bold text-lg">PRATIK&apos;S INK</h1>
-            <p className="text-xs text-[var(--text-secondary)] mt-1">
-              {pinError ? 'Incorrect PIN — try again' : 'Enter your 4-digit workspace PIN'}
-            </p>
-          </div>
-          <div className="flex justify-center gap-3">
-            {[0, 1, 2, 3].map((i) => (
-              <div
-                key={i}
-                className={`w-3.5 h-3.5 rounded-full border ${
-                  i < pinAttempt.length
-                    ? pinError
-                      ? 'bg-[var(--danger)] border-[var(--danger)]'
-                      : 'bg-[var(--accent)] border-[var(--accent)]'
-                    : 'border-[var(--border-strong)]'
-                }`}
-              />
-            ))}
-          </div>
-          <div className="grid grid-cols-3 gap-2.5 pt-2">
-            {['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', '⌫'].map((key, idx) =>
-              key === '' ? (
-                <div key={idx} />
-              ) : (
-                <button
-                  key={key}
-                  onClick={() => {
-                    if (key === '⌫') setPinAttempt((p) => p.slice(0, -1));
-                    else pressDigit(key);
-                  }}
-                  className="h-12 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] hover:border-[var(--accent)] font-display font-semibold text-base"
-                >
-                  {key}
-                </button>
-              )
-            )}
-          </div>
-        </div>
-      </div>
+      <WorkspaceLockScreen
+        settings={settings}
+        onUnlockSuccess={() => setPinUnlocked(true)}
+      />
     );
   }
+
+  // Filter out locked page contents from Global Search until unlocked
+  const searchableDocs = workspaceDocs.map((d) =>
+    d.passwordHash && !unlockedDocIds.includes(d.id)
+      ? { ...d, pages: [], mindMapData: undefined }
+      : d
+  );
 
   // Primary navigation groups matching clean Goodnotes / Notewise sidebar
   const navItems: {
@@ -837,6 +1105,70 @@ export default function App() {
     { id: 'templates', label: 'Marketplace', icon: LayoutTemplate },
     { id: 'trash', label: 'Trash', icon: Trash2 },
   ];
+
+  // Shared global overlays (Password Lock Modal, Google Drive Vault/Save Modal, Undoable Toast)
+  const renderSharedOverlays = () => (
+    <>
+      <PasswordLockModal
+        key={passwordModalRequest ? `${passwordModalRequest.targetId}-${passwordModalRequest.mode}` : 'pwd-closed'}
+        request={passwordModalRequest}
+        onClose={() => setPasswordModalRequest(null)}
+        onSavePassword={handleSavePassword}
+        onRemovePassword={handleRemovePassword}
+      />
+
+      <GoogleDriveModal
+        open={driveModalState.open}
+        initialTab={driveModalState.tab}
+        targetDoc={driveModalState.targetDoc}
+        googleUser={googleUser}
+        needsAuth={googleNeedsAuth || !getAccessToken()}
+        signingIn={signingInGoogle}
+        onGoogleSignIn={handleGoogleSignInAction}
+        onGoogleSignOut={handleGoogleSignOutAction}
+        onClose={() => setDriveModalState({ open: false, tab: 'vault', targetDoc: null })}
+        onDocSynced={(synced) => {
+          handleUpdateDoc(synced);
+        }}
+        onImportedDoc={(newDoc) => {
+          setDocuments((prev) => [newDoc, ...prev.filter((d) => d.id !== newDoc.id)]);
+          setOpenTabs((prev) =>
+            prev.some((t) => t.docId === newDoc.id)
+              ? prev
+              : [...prev, { id: createDocId('tab'), docId: newDoc.id }]
+          );
+          setActiveTabDocId(newDoc.id);
+        }}
+        onRestoredWorkspace={(data) => {
+          setDocuments(data.documents);
+          setFolders(data.folders);
+          if (data.flashcardDecks) setFlashcardDecks(data.flashcardDecks);
+          if (data.recordings) setRecordings(data.recordings);
+          if (data.settings) setSettings(data.settings);
+          setUnlockedDocIds([]);
+          setUnlockedFolderIds([]);
+        }}
+        onNotify={(m) => notify(m)}
+      />
+
+      {toast && (
+        <div className="fixed bottom-16 md:bottom-6 right-4 z-[70] px-4 py-2.5 rounded-full bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs font-medium shadow-xl flex items-center gap-3">
+          <span>{toast.message}</span>
+          {toast.onUndo && (
+            <button
+              onClick={() => {
+                toast.onUndo?.();
+                setToast(null);
+              }}
+              className="text-[var(--accent)] font-semibold hover:underline"
+            >
+              {toast.undoLabel || 'Undo'}
+            </button>
+          )}
+        </div>
+      )}
+    </>
+  );
 
   // If a document tab is active, render SplitWorkspaceShell (Multi-tab + Split Screen + Scratchpad + Calculator)
   if (activeTabDocId && documents.some((d) => d.id === activeTabDocId)) {
@@ -862,24 +1194,13 @@ export default function App() {
           onSaveFlashcardDeck={handleSaveDeck}
           onCreateMindMapDoc={handleCreateDoc}
           onSaveRecording={handleSaveRec}
+          onSaveToGoogleDrive={handleOpenGoogleDriveForDoc}
+          onManageDocPassword={(d) =>
+            handleManagePasswordForTarget({ kind: 'doc', doc: d, x: 0, y: 0 })
+          }
           onNotify={(m) => notify(m)}
         />
-        {toast && (
-          <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs font-medium shadow-xl flex items-center gap-3">
-            <span>{toast.message}</span>
-            {toast.onUndo && (
-              <button
-                onClick={() => {
-                  toast.onUndo?.();
-                  setToast(null);
-                }}
-                className="text-[var(--accent)] font-semibold hover:underline"
-              >
-                {toast.undoLabel || 'Undo'}
-              </button>
-            )}
-          </div>
-        )}
+        {renderSharedOverlays()}
       </>
     );
   }
@@ -1010,8 +1331,29 @@ export default function App() {
             </div>
           )}
 
-          {/* Bottom Storage & Profile */}
+          {/* Bottom Google Drive, Lock, Storage & Profile */}
           <div className="p-3 border-t border-[var(--border-subtle)] space-y-2">
+            {/* Google Sign-In / Google Drive Quick Card */}
+            {googleUser && !googleNeedsAuth ? (
+              <button
+                onClick={() => setDriveModalState({ open: true, tab: 'vault', targetDoc: null })}
+                className="w-full px-2.5 py-2 rounded-xl bg-[var(--accent-soft)]/60 border border-[var(--accent)]/25 hover:border-[var(--accent)] flex items-center justify-between text-[11px] font-semibold text-[var(--accent)] ink-transition"
+              >
+                <span className="flex items-center gap-1.5 truncate">
+                  <Cloud className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Google Drive Sync</span>
+                </span>
+                <span className="font-mono-tech text-[10px]">VAULT</span>
+              </button>
+            ) : (
+              <GoogleSignInButton
+                onClick={handleGoogleSignInAction}
+                loading={signingInGoogle}
+                label="Sign in with Google"
+                className="w-full py-2 text-[11px]"
+              />
+            )}
+
             <div className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] flex items-center justify-between text-[11px]">
               <span className="flex items-center gap-1.5 text-[var(--text-secondary)]">
                 <HardDrive className="w-3.5 h-3.5 text-[var(--accent)]" />
@@ -1020,14 +1362,23 @@ export default function App() {
               <span className="font-mono-tech">{storageMb}</span>
             </div>
 
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center justify-between gap-1.5">
               <button
                 onClick={() => setActiveNav('settings')}
-                className="flex items-center gap-2.5 min-w-0 flex-1 px-2 py-1.5 rounded-xl hover:bg-[var(--bg-elevated)] text-left"
+                className="flex items-center gap-2 min-w-0 flex-1 px-2 py-1.5 rounded-xl hover:bg-[var(--bg-elevated)] text-left"
               >
-                <span className="w-7 h-7 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] font-display font-bold text-xs flex items-center justify-center shrink-0">
-                  {(settings.userName || 'P').slice(0, 1).toUpperCase()}
-                </span>
+                {googleUser?.photoURL ? (
+                  <img
+                    src={googleUser.photoURL}
+                    alt={settings.userName}
+                    className="w-7 h-7 rounded-full object-cover shrink-0"
+                    referrerPolicy="no-referrer"
+                  />
+                ) : (
+                  <span className="w-7 h-7 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] font-display font-bold text-xs flex items-center justify-center shrink-0">
+                    {(settings.userName || 'P').slice(0, 1).toUpperCase()}
+                  </span>
+                )}
                 <div className="min-w-0">
                   <div className="text-xs font-semibold truncate">{settings.userName}</div>
                   <div className="text-[11px] text-[var(--text-secondary)] truncate">
@@ -1037,10 +1388,27 @@ export default function App() {
               </button>
 
               <button
+                onClick={() => {
+                  if (hasWorkspaceLock) {
+                    setPinUnlocked(false);
+                    setUnlockedDocIds([]);
+                    setUnlockedFolderIds([]);
+                  } else {
+                    handleManageWorkspacePassword();
+                  }
+                }}
+                title={hasWorkspaceLock ? 'Lock Workspace Now' : 'Set Workspace Password'}
+                aria-label={hasWorkspaceLock ? 'Lock Workspace Now' : 'Set Workspace Password'}
+                className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-xl text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--accent)]"
+              >
+                <Lock className="w-4 h-4" />
+              </button>
+
+              <button
                 onClick={() => setActiveNav('settings')}
                 title="Settings"
                 aria-label="Settings"
-                className={`min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl ${
+                className={`min-h-[34px] min-w-[34px] flex items-center justify-center rounded-xl ${
                   activeNav === 'settings'
                     ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
                     : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]'
@@ -1126,6 +1494,49 @@ export default function App() {
                 Settings
               </button>
             </nav>
+            <div className="p-3 border-t border-[var(--border-subtle)] space-y-2">
+              {googleUser && !googleNeedsAuth ? (
+                <button
+                  onClick={() => {
+                    setMobileDrawerOpen(false);
+                    setDriveModalState({ open: true, tab: 'vault', targetDoc: null });
+                  }}
+                  className="w-full px-3 py-2.5 rounded-xl bg-[var(--accent-soft)]/70 border border-[var(--accent)]/30 text-xs font-semibold text-[var(--accent)] flex items-center justify-between"
+                >
+                  <span className="flex items-center gap-2 truncate">
+                    <Cloud className="w-4 h-4 shrink-0" />
+                    <span className="truncate">Google Drive Sync</span>
+                  </span>
+                  <span className="font-mono-tech text-[10px]">VAULT</span>
+                </button>
+              ) : (
+                <GoogleSignInButton
+                  onClick={() => {
+                    setMobileDrawerOpen(false);
+                    handleGoogleSignInAction();
+                  }}
+                  loading={signingInGoogle}
+                  label="Sign in with Google"
+                  className="w-full py-2"
+                />
+              )}
+              <button
+                onClick={() => {
+                  setMobileDrawerOpen(false);
+                  if (hasWorkspaceLock) {
+                    setPinUnlocked(false);
+                    setUnlockedDocIds([]);
+                    setUnlockedFolderIds([]);
+                  } else {
+                    handleManageWorkspacePassword();
+                  }
+                }}
+                className="w-full px-3 py-2 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] text-xs font-medium flex items-center gap-2 text-[var(--text-secondary)]"
+              >
+                <Lock className="w-4 h-4" />
+                {hasWorkspaceLock ? 'Lock Workspace Now' : 'Set Workspace Password'}
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1143,6 +1554,13 @@ export default function App() {
               Show Sidebar
             </button>
             <div className="flex items-center gap-2">
+              <button
+                onClick={() => setDriveModalState({ open: true, tab: 'vault', targetDoc: null })}
+                className="px-3 py-1.5 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-xs font-medium flex items-center gap-1.5 hover:border-[var(--accent)]"
+              >
+                <Cloud className="w-3.5 h-3.5 text-[var(--accent)]" />
+                Google Drive
+              </button>
               <button
                 onClick={() => setSearchOpen(true)}
                 className="px-3 py-1.5 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-xs font-medium flex items-center gap-1.5"
@@ -1179,8 +1597,10 @@ export default function App() {
             onOpenDoc={handleOpenDoc}
             onOpenSplitDoc={handleOpenSplitDoc}
             onOpenFolder={(fid) => {
-              setSelectedFolderId(fid);
-              setActiveNav('library');
+              requireFolderUnlocked(fid, () => {
+                setSelectedFolderId(fid);
+                setActiveNav('library');
+              });
             }}
             onCreateKind={handleCreateKind}
             onCreateBlankNote={handleQuickBlankNote}
@@ -1197,6 +1617,9 @@ export default function App() {
             onDuplicateDoc={handleDuplicateDoc}
             onTrashDoc={handleTrashDoc}
             onExportDoc={handleOpenExportDoc}
+            onSaveToGoogleDrive={handleOpenGoogleDriveForDoc}
+            onManagePassword={handleManagePasswordForTarget}
+            unlockedDocIds={unlockedDocIds}
             onMarkNotificationsRead={() => {
               const updated = notifications.map((n) => ({ ...n, read: true }));
               setNotifications(updated);
@@ -1247,6 +1670,7 @@ export default function App() {
                   >
                     <DocumentCardThumbnail
                       doc={doc}
+                      isUnlocked={unlockedDocIds.includes(doc.id)}
                       onToggleStar={(e) => {
                         e.stopPropagation();
                         handleToggleStar(doc.id);
@@ -1286,6 +1710,24 @@ export default function App() {
           <SettingsView
             settings={settings}
             trashedCount={documents.filter((d) => d.trashed).length}
+            lockedCount={
+              documents.filter((d) => !d.trashed && Boolean(d.passwordHash)).length +
+              folders.filter((f) => Boolean(f.passwordHash)).length
+            }
+            googleUser={googleUser}
+            googleNeedsAuth={googleNeedsAuth || !getAccessToken()}
+            signingInGoogle={signingInGoogle}
+            onGoogleSignIn={handleGoogleSignInAction}
+            onGoogleSignOut={handleGoogleSignOutAction}
+            onOpenGoogleDriveVault={() =>
+              setDriveModalState({ open: true, tab: 'vault', targetDoc: null })
+            }
+            onManageWorkspacePassword={handleManageWorkspacePassword}
+            onLockWorkspaceNow={() => {
+              setPinUnlocked(false);
+              setUnlockedDocIds([]);
+              setUnlockedFolderIds([]);
+            }}
             onUpdateSettings={(next) => {
               setSettings(next);
               saveSettings(next);
@@ -1320,7 +1762,7 @@ export default function App() {
             folders={workspaceFolders}
             settings={settings}
             selectedFolderId={selectedFolderId}
-            onSelectFolder={setSelectedFolderId}
+            onSelectFolder={handleOpenFolderSafe}
             onOpenDoc={handleOpenDoc}
             onOpenSplitDoc={handleOpenSplitDoc}
             onCreateKind={handleCreateKind}
@@ -1342,6 +1784,9 @@ export default function App() {
             onRestoreDoc={handleRestoreDoc}
             onDeleteForever={handleDeleteForever}
             onExportDoc={handleOpenExportDoc}
+            onSaveToGoogleDrive={handleOpenGoogleDriveForDoc}
+            onManagePassword={handleManagePasswordForTarget}
+            unlockedDocIds={unlockedDocIds}
             onNotify={(m) => notify(m)}
           />
         )}
@@ -1402,6 +1847,7 @@ export default function App() {
         doc={exportModalState.doc}
         currentPageIndex={0}
         pdfBytes={exportModalState.pdfBytes}
+        onSaveToGoogleDrive={handleOpenGoogleDriveForDoc}
         onClose={() => setExportModalState({ doc: null, pdfBytes: null })}
         onNotify={(m) => notify(m)}
       />
@@ -1409,7 +1855,7 @@ export default function App() {
       {/* GLOBAL SEARCH MODAL */}
       <GlobalSearchModal
         open={searchOpen}
-        documents={workspaceDocs}
+        documents={searchableDocs}
         folders={workspaceFolders}
         flashcardDecks={flashcardDecks}
         recordings={recordings}
@@ -1417,8 +1863,10 @@ export default function App() {
         onClose={() => setSearchOpen(false)}
         onSelectDoc={handleOpenDoc}
         onSelectFolder={(fid) => {
-          setSelectedFolderId(fid);
-          setActiveNav('library');
+          requireFolderUnlocked(fid, () => {
+            setSelectedFolderId(fid);
+            setActiveNav('library');
+          });
         }}
         onSelectFlashcards={() => setActiveNav('flashcards')}
         onSelectRecordings={() => setActiveNav('recordings')}
@@ -1455,23 +1903,7 @@ export default function App() {
         </div>
       )}
 
-      {/* UNDOABLE TOAST FEEDBACK */}
-      {toast && (
-        <div className="fixed bottom-16 md:bottom-6 right-4 z-50 px-4 py-2.5 rounded-full bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs font-medium shadow-xl flex items-center gap-3">
-          <span>{toast.message}</span>
-          {toast.onUndo && (
-            <button
-              onClick={() => {
-                toast.onUndo?.();
-                setToast(null);
-              }}
-              className="text-[var(--accent)] font-semibold hover:underline"
-            >
-              {toast.undoLabel || 'Undo'}
-            </button>
-          )}
-        </div>
-      )}
+      {renderSharedOverlays()}
     </div>
   );
 }

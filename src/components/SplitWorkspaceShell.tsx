@@ -35,6 +35,8 @@ interface SplitWorkspaceShellProps {
   onSaveFlashcardDeck: (deck: FlashcardDeck) => void;
   onCreateMindMapDoc: (mindMapDoc: InkDocument) => void;
   onSaveRecording: (rec: AudioRecordingItem) => void;
+  onSaveToGoogleDrive?: (doc: InkDocument) => void;
+  onManageDocPassword?: (doc: InkDocument) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -55,6 +57,8 @@ export const SplitWorkspaceShell: React.FC<SplitWorkspaceShellProps> = ({
   onSaveFlashcardDeck,
   onCreateMindMapDoc,
   onSaveRecording,
+  onSaveToGoogleDrive,
+  onManageDocPassword,
   onNotify,
 }) => {
   const [splitRatio, setSplitRatio] = useState(0.5);
@@ -317,6 +321,8 @@ export const SplitWorkspaceShell: React.FC<SplitWorkspaceShellProps> = ({
             onSaveFlashcardDeck={onSaveFlashcardDeck}
             onCreateMindMapDoc={onCreateMindMapDoc}
             onSaveRecording={onSaveRecording}
+            onSaveToGoogleDrive={onSaveToGoogleDrive}
+            onManageDocPassword={onManageDocPassword}
           />
         </div>
 
@@ -350,6 +356,8 @@ export const SplitWorkspaceShell: React.FC<SplitWorkspaceShellProps> = ({
                 onSaveFlashcardDeck={onSaveFlashcardDeck}
                 onCreateMindMapDoc={onCreateMindMapDoc}
                 onSaveRecording={onSaveRecording}
+                onSaveToGoogleDrive={onSaveToGoogleDrive}
+                onManageDocPassword={onManageDocPassword}
               />
             </div>
           </>

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Download, HardDrive, Lock, Trash2, Upload } from 'lucide-react';
+import { User } from 'firebase/auth';
+import { Cloud, Download, HardDrive, KeyRound, Lock, LogOut, ShieldCheck, Trash2, Upload } from 'lucide-react';
 import {
   AppSettings,
   InterfaceDensity,
@@ -10,10 +11,20 @@ import {
 } from '../types/ink';
 import { TEMPLATE_CATALOG } from '../lib/paperTemplates';
 import { estimateStorageUsage, exportFullBackup, restoreFullBackup } from '../lib/db';
+import { GoogleSignInButton } from './PasswordProtectionModals';
 
 interface SettingsViewProps {
   settings: AppSettings;
   trashedCount: number;
+  lockedCount?: number;
+  googleUser?: User | null;
+  googleNeedsAuth?: boolean;
+  signingInGoogle?: boolean;
+  onGoogleSignIn?: () => void;
+  onGoogleSignOut?: () => void;
+  onOpenGoogleDriveVault?: () => void;
+  onManageWorkspacePassword?: () => void;
+  onLockWorkspaceNow?: () => void;
   onUpdateSettings: (next: AppSettings) => void;
   onRestoreBackupData: (data: {
     documents: any[];
@@ -37,6 +48,15 @@ const ACCENT_PRESETS = [
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
   trashedCount,
+  lockedCount = 0,
+  googleUser,
+  googleNeedsAuth = true,
+  signingInGoogle = false,
+  onGoogleSignIn,
+  onGoogleSignOut,
+  onOpenGoogleDriveVault,
+  onManageWorkspacePassword,
+  onLockWorkspaceNow,
   onUpdateSettings,
   onRestoreBackupData,
   onEmptyTrash,
@@ -325,47 +345,196 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </label>
         </div>
 
-        <div className="p-3.5 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <Lock className="w-4 h-4 text-[var(--accent)]" />
-            <div>
-              <div className="text-xs font-semibold">Workspace PIN Lock</div>
-              <div className="text-[11px] text-[var(--text-secondary)]">
-                Require a 4-digit PIN when launching PRATIK&apos;S INK.
+        <div className="p-4 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <ShieldCheck className="w-4 h-4 text-[var(--accent)]" />
+              <div>
+                <div className="text-xs font-semibold">Workspace Password &amp; PIN Lock</div>
+                <div className="text-[11px] text-[var(--text-secondary)]">
+                  Protect PRATIK&apos;S INK at launch and after inactivity ({lockedCount} locked note/folder item(s)).
+                </div>
               </div>
             </div>
+            <div className="flex items-center gap-2">
+              {settings.pinLockEnabled && onLockWorkspaceNow && (
+                <button
+                  onClick={onLockWorkspaceNow}
+                  className="px-3 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-subtle)] hover:border-[var(--accent)] text-xs font-medium flex items-center gap-1.5"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  Lock Now
+                </button>
+              )}
+              <button
+                onClick={() => {
+                  const hasSecret =
+                    Boolean(settings.appPasswordHash) || (settings.pinCode || '').length === 4;
+                  if (!settings.pinLockEnabled && !hasSecret) {
+                    if (onManageWorkspacePassword) onManageWorkspacePassword();
+                    else onNotify('Set a password or 4-digit PIN first.');
+                    return;
+                  }
+                  onUpdateSettings({ ...settings, pinLockEnabled: !settings.pinLockEnabled });
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${
+                  settings.pinLockEnabled
+                    ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                    : 'bg-[var(--bg-secondary)] border border-[var(--border-subtle)]'
+                }`}
+              >
+                {settings.pinLockEnabled ? 'Enabled' : 'Disabled'}
+              </button>
+            </div>
           </div>
-          <div className="flex items-center gap-2">
-            <input
-              type="password"
-              maxLength={4}
-              placeholder="4-digit PIN"
-              value={settings.pinCode || ''}
-              onChange={(e) =>
-                onUpdateSettings({
-                  ...settings,
-                  pinCode: e.target.value.replace(/\D/g, '').slice(0, 4),
-                })
-              }
-              className="w-28 px-2.5 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-xs font-mono-tech"
-            />
-            <button
-              onClick={() => {
-                if (!settings.pinLockEnabled && (settings.pinCode || '').length < 4) {
-                  onNotify('Enter a 4-digit PIN first.');
-                  return;
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1 border-t border-[var(--border-subtle)]">
+            <div className="space-y-1.5">
+              <span className="text-[11px] text-[var(--text-secondary)]">Protection Type</span>
+              <div className="grid grid-cols-2 gap-1.5">
+                {(['password', 'pin'] as const).map((m) => (
+                  <button
+                    key={m}
+                    onClick={() => onUpdateSettings({ ...settings, lockMode: m })}
+                    className={`py-1.5 rounded-lg border text-xs font-medium capitalize ${
+                      (settings.lockMode || 'password') === m
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-secondary)]'
+                    }`}
+                  >
+                    {m === 'pin' ? '4-Digit PIN' : 'Password'}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {(settings.lockMode || 'password') === 'password' ? (
+              <div className="space-y-1.5">
+                <span className="text-[11px] text-[var(--text-secondary)]">
+                  Workspace Password
+                </span>
+                <button
+                  onClick={onManageWorkspacePassword}
+                  className="w-full py-2 px-3 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-subtle)] hover:border-[var(--accent)] text-xs font-semibold flex items-center justify-center gap-1.5"
+                >
+                  <KeyRound className="w-3.5 h-3.5 text-[var(--accent)]" />
+                  {settings.appPasswordHash ? 'Change / Remove Password' : 'Set Workspace Password'}
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                <span className="text-[11px] text-[var(--text-secondary)]">4-Digit PIN</span>
+                <input
+                  type="password"
+                  maxLength={4}
+                  placeholder="Enter 4 digits"
+                  value={settings.pinCode || ''}
+                  onChange={(e) =>
+                    onUpdateSettings({
+                      ...settings,
+                      pinCode: e.target.value.replace(/\D/g, '').slice(0, 4),
+                    })
+                  }
+                  className="w-full px-3 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-xs font-mono-tech"
+                />
+              </div>
+            )}
+
+            <label className="space-y-1.5">
+              <span className="text-[11px] text-[var(--text-secondary)]">Auto-Lock Inactivity</span>
+              <select
+                value={settings.autoLockMinutes || 0}
+                onChange={(e) =>
+                  onUpdateSettings({ ...settings, autoLockMinutes: Number(e.target.value) })
                 }
-                onUpdateSettings({ ...settings, pinLockEnabled: !settings.pinLockEnabled });
-              }}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${
-                settings.pinLockEnabled
-                  ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
-                  : 'bg-[var(--bg-secondary)] border border-[var(--border-subtle)]'
-              }`}
-            >
-              {settings.pinLockEnabled ? 'Enabled' : 'Disabled'}
-            </button>
+                className="w-full px-3 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-xs"
+              >
+                <option value={0}>Off (On launch / manual lock)</option>
+                <option value={5}>After 5 minutes</option>
+                <option value={15}>After 15 minutes</option>
+                <option value={30}>After 30 minutes</option>
+              </select>
+            </label>
           </div>
+        </div>
+      </section>
+
+      {/* 3B. GOOGLE LOGIN & GOOGLE DRIVE SYNC */}
+      <section className="rounded-2xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <Cloud className="w-4 h-4 text-[var(--accent)]" />
+            <div>
+              <h2 className="font-display font-semibold text-base">Google Account &amp; Drive Sync</h2>
+              <p className="text-[11px] text-[var(--text-secondary)]">
+                Sign in with Google to save PDFs, editable notebooks, and full workspace backups to Google Drive.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div className="p-4 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3">
+          {googleUser && !googleNeedsAuth ? (
+            <>
+              <div className="flex items-center gap-3 min-w-0">
+                {googleUser.photoURL ? (
+                  <img
+                    src={googleUser.photoURL}
+                    alt={googleUser.displayName || 'Google account'}
+                    className="w-9 h-9 rounded-full object-cover border border-[var(--border-subtle)]"
+                    referrerPolicy="no-referrer"
+                  />
+                ) : (
+                  <div className="w-9 h-9 rounded-full bg-[var(--accent)] text-white flex items-center justify-center font-bold text-xs">
+                    {(googleUser.displayName || googleUser.email || 'G').slice(0, 1).toUpperCase()}
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold truncate">
+                    {googleUser.displayName || 'Connected Google Account'}
+                  </div>
+                  <div className="text-[11px] text-[var(--text-secondary)] truncate">
+                    {googleUser.email}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                {onOpenGoogleDriveVault && (
+                  <button
+                    onClick={onOpenGoogleDriveVault}
+                    className="px-3.5 py-2 rounded-xl bg-[var(--accent)] text-white text-xs font-semibold flex items-center gap-1.5"
+                  >
+                    <Cloud className="w-3.5 h-3.5" />
+                    Open Google Drive Vault
+                  </button>
+                )}
+                {onGoogleSignOut && (
+                  <button
+                    onClick={onGoogleSignOut}
+                    className="px-3 py-2 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-xs font-medium flex items-center gap-1.5"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    Sign out
+                  </button>
+                )}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="text-xs text-[var(--text-secondary)]">
+                {googleUser
+                  ? `Session paused for ${googleUser.email}. Reconnect to upload or browse Drive.`
+                  : 'Connect your Google account to back up and access notebooks on Google Drive.'}
+              </div>
+              {onGoogleSignIn && (
+                <GoogleSignInButton
+                  onClick={onGoogleSignIn}
+                  loading={signingInGoogle}
+                  label={googleUser ? 'Reconnect Google Drive' : 'Sign in with Google'}
+                />
+              )}
+            </>
+          )}
         </div>
       </section>
 

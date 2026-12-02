@@ -70,6 +70,9 @@ interface DocumentLibraryViewProps {
   onRestoreDoc: (docId: string) => void;
   onDeleteForever: (docId: string) => void;
   onExportDoc: (doc: InkDocument) => void;
+  onSaveToGoogleDrive?: (doc: InkDocument) => void;
+  onManagePassword?: (target: ContextTarget) => void;
+  unlockedDocIds?: string[];
   onNotify: (msg: string) => void;
 }
 
@@ -101,6 +104,9 @@ export const DocumentLibraryView: React.FC<DocumentLibraryViewProps> = ({
   onRestoreDoc,
   onDeleteForever,
   onExportDoc,
+  onSaveToGoogleDrive,
+  onManagePassword,
+  unlockedDocIds = [],
   onNotify,
 }) => {
   const [segmentFilter, setSegmentFilter] = useState<'all' | 'favorites' | 'recents'>('all');
@@ -599,6 +605,7 @@ export const DocumentLibraryView: React.FC<DocumentLibraryViewProps> = ({
                   )}
                   <DocumentCardThumbnail
                     doc={doc}
+                    isUnlocked={unlockedDocIds.includes(doc.id)}
                     showCoverOnly={showCoversOnly}
                     className="w-11 h-14 shrink-0"
                   />
@@ -818,6 +825,7 @@ export const DocumentLibraryView: React.FC<DocumentLibraryViewProps> = ({
                 <div className="relative w-full aspect-[3/4] max-w-[185px]">
                   <DocumentCardThumbnail
                     doc={doc}
+                    isUnlocked={unlockedDocIds.includes(doc.id)}
                     showCoverOnly={showCoversOnly}
                     onToggleStar={() => onToggleStar(doc.id)}
                     className="w-full h-full"
@@ -925,6 +933,8 @@ export const DocumentLibraryView: React.FC<DocumentLibraryViewProps> = ({
         onEditTags={(d) => setTagsTarget({ doc: d, value: d.tags.join(', ') })}
         onShareDoc={(d) => onExportDoc(d)}
         onExportDoc={onExportDoc}
+        onSaveToGoogleDrive={onSaveToGoogleDrive}
+        onManagePassword={onManagePassword}
         onPrintDoc={(d) => {
           onOpenDoc(d.id);
           setTimeout(() => window.print(), 350);

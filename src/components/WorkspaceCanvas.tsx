@@ -13,6 +13,7 @@ import {
   ChevronRight,
   ChevronUp,
   ClipboardPaste,
+  CloudUpload,
   Columns2,
   Copy,
   Download,
@@ -135,6 +136,8 @@ interface WorkspaceCanvasProps {
   onSaveFlashcardDeck?: (deck: FlashcardDeck) => void;
   onCreateMindMapDoc?: (mindMapDoc: InkDocument) => void;
   onSaveRecording?: (rec: AudioRecordingItem) => void;
+  onSaveToGoogleDrive?: (doc: InkDocument) => void;
+  onManageDocPassword?: (doc: InkDocument) => void;
 }
 
 const PEN_COLORS = [
@@ -214,6 +217,8 @@ const WorkspaceEditorCanvas: React.FC<WorkspaceCanvasProps> = ({
   onSaveFlashcardDeck,
   onCreateMindMapDoc,
   onSaveRecording,
+  onSaveToGoogleDrive,
+  onManageDocPassword,
 }) => {
   const [currentPageIdx, setCurrentPageIdx] = useState(doc.lastPageIdx || 0);
   const [activeTool, setActiveTool] = useState<ToolType>(settings.defaultTool);
@@ -2445,6 +2450,32 @@ const WorkspaceEditorCanvas: React.FC<WorkspaceCanvasProps> = ({
                   Distraction-Free Fullscreen
                 </button>
 
+                {onSaveToGoogleDrive && (
+                  <button
+                    onClick={() => {
+                      setShowMoreMenu(false);
+                      onSaveToGoogleDrive(doc);
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left hover:bg-[var(--bg-elevated)] flex items-center gap-2.5"
+                  >
+                    <CloudUpload className="w-3.5 h-3.5 text-[var(--accent)]" />
+                    Save to Google Drive
+                  </button>
+                )}
+
+                {onManageDocPassword && (
+                  <button
+                    onClick={() => {
+                      setShowMoreMenu(false);
+                      onManageDocPassword(doc);
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left hover:bg-[var(--bg-elevated)] flex items-center gap-2.5"
+                  >
+                    <Lock className="w-3.5 h-3.5 text-[var(--accent)]" />
+                    {doc.passwordHash ? 'Manage Password Lock' : 'Lock with Password'}
+                  </button>
+                )}
+
                 <div className="my-1 border-t border-[var(--border-subtle)]" />
                 <button
                   onClick={() => {
@@ -3889,6 +3920,7 @@ const WorkspaceEditorCanvas: React.FC<WorkspaceCanvasProps> = ({
         doc={doc}
         currentPageIndex={safePageIdx}
         pdfBytes={pdfBytes}
+        onSaveToGoogleDrive={onSaveToGoogleDrive}
         onClose={() => setShowExportModal(false)}
         onNotify={onNotify}
       />

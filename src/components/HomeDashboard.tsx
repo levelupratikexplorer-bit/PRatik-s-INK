@@ -53,6 +53,9 @@ interface HomeDashboardProps {
   onDuplicateDoc: (id: string) => void;
   onTrashDoc: (id: string) => void;
   onExportDoc: (doc: InkDocument) => void;
+  onSaveToGoogleDrive?: (doc: InkDocument) => void;
+  onManagePassword?: (target: ContextTarget) => void;
+  unlockedDocIds?: string[];
   onMarkNotificationsRead: () => void;
   onOpenSettings: () => void;
   onNotify: (msg: string) => void;
@@ -81,6 +84,9 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
   onDuplicateDoc,
   onTrashDoc,
   onExportDoc,
+  onSaveToGoogleDrive,
+  onManagePassword,
+  unlockedDocIds = [],
   onMarkNotificationsRead,
   onOpenSettings,
   onNotify,
@@ -316,6 +322,7 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
           >
             <DocumentCardThumbnail
               doc={doc}
+              isUnlocked={unlockedDocIds.includes(doc.id)}
               onToggleStar={() => onToggleStar(doc.id)}
               className="w-full aspect-[3/4] max-w-[185px]"
             />
@@ -384,6 +391,8 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
         onEditTags={(d) => onNotify(`Tags: ${d.tags.join(', ') || 'None'}`)}
         onShareDoc={onExportDoc}
         onExportDoc={onExportDoc}
+        onSaveToGoogleDrive={onSaveToGoogleDrive}
+        onManagePassword={onManagePassword}
         onPrintDoc={(d) => {
           onOpenDoc(d.id);
           setTimeout(() => window.print(), 350);

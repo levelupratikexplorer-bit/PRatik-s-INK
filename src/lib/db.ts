@@ -108,6 +108,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   reduceMotion: false,
   pinLockEnabled: false,
   pinCode: '',
+  lockMode: 'password',
+  autoLockMinutes: 0,
   autosaveEnabled: true,
   syncEnabled: false,
   notificationsEnabled: true,

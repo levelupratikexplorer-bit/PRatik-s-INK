@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   BookOpen,
   Check,
+  CloudUpload,
   Columns2,
   Copy,
   Download,
@@ -10,6 +11,7 @@ import {
   FolderPlus,
   Info,
   Link2,
+  Lock,
   Palette,
   Pin,
   Printer,
@@ -130,6 +132,14 @@ export const FolderSilhouetteCard: React.FC<FolderSilhouetteCardProps> = ({
             PIN
           </span>
         )}
+        {folder.passwordHash && (
+          <span
+            title="Password Protected Folder"
+            className="absolute bottom-2.5 right-3 w-6 h-6 rounded-full bg-black/40 text-white flex items-center justify-center"
+          >
+            <Lock className="w-3 h-3" />
+          </span>
+        )}
       </div>
 
       {/* Title + Chevron Menu Trigger */}
@@ -183,6 +193,8 @@ interface ItemContextMenuProps {
   onPrintDoc: (doc: InkDocument) => void;
   onViewInfo: (target: ContextTarget) => void;
   onAddShortcut: (target: ContextTarget) => void;
+  onSaveToGoogleDrive?: (doc: InkDocument) => void;
+  onManagePassword?: (target: ContextTarget) => void;
   onTrashOrDelete: (target: ContextTarget) => void;
   onRestoreDoc?: (id: string) => void;
 }
@@ -210,6 +222,8 @@ export const ItemContextMenu: React.FC<ItemContextMenuProps> = ({
   onPrintDoc,
   onViewInfo,
   onAddShortcut,
+  onSaveToGoogleDrive,
+  onManagePassword,
   onTrashOrDelete,
   onRestoreDoc,
 }) => {
@@ -333,6 +347,26 @@ export const ItemContextMenu: React.FC<ItemContextMenuProps> = ({
                 onClose();
               }}
             />
+            {onSaveToGoogleDrive && (
+              <MenuRow
+                icon={CloudUpload}
+                label="Save to Google Drive"
+                onClick={() => {
+                  onSaveToGoogleDrive(target.doc);
+                  onClose();
+                }}
+              />
+            )}
+            {onManagePassword && (
+              <MenuRow
+                icon={Lock}
+                label={target.doc.passwordHash ? 'Manage Password Lock' : 'Lock with Password'}
+                onClick={() => {
+                  onManagePassword(target);
+                  onClose();
+                }}
+              />
+            )}
             <MenuRow
               icon={Printer}
               label="Print"
@@ -445,6 +479,16 @@ export const ItemContextMenu: React.FC<ItemContextMenuProps> = ({
                 onClose();
               }}
             />
+            {onManagePassword && (
+              <MenuRow
+                icon={Lock}
+                label={target.folder.passwordHash ? 'Manage Folder Password' : 'Lock Folder with Password'}
+                onClick={() => {
+                  onManagePassword(target);
+                  onClose();
+                }}
+              />
+            )}
             <MenuRow
               icon={Info}
               label="View Information"

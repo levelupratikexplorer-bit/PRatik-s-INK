@@ -290,6 +290,11 @@ export interface InkDocument {
   mindMapData?: MindMapData;
   audioRecordingIds?: string[];
   lastPageIdx?: number;
+  passwordHash?: string;
+  passwordSalt?: string;
+  passwordHint?: string;
+  driveFileId?: string;
+  driveSyncedAt?: number;
 }
 
 export interface FolderItem {
@@ -301,6 +306,9 @@ export interface FolderItem {
   description?: string;
   pinned?: boolean;
   starred?: boolean;
+  passwordHash?: string;
+  passwordSalt?: string;
+  passwordHint?: string;
   workspaceId: string;
   createdAt: number;
 }
@@ -390,6 +398,11 @@ export interface AppSettings {
   reduceMotion: boolean;
   pinLockEnabled: boolean;
   pinCode: string;
+  lockMode?: 'pin' | 'password';
+  appPasswordHash?: string;
+  appPasswordSalt?: string;
+  appPasswordHint?: string;
+  autoLockMinutes?: number;
   autosaveEnabled: boolean;
   syncEnabled: boolean;
   notificationsEnabled: boolean;
