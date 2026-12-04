@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { User } from 'firebase/auth';
 import { Cloud, Download, HardDrive, KeyRound, Lock, LogOut, ShieldCheck, Trash2, Upload } from 'lucide-react';
 import {
   AppSettings,
@@ -11,15 +10,19 @@ import {
 } from '../types/ink';
 import { TEMPLATE_CATALOG } from '../lib/paperTemplates';
 import { estimateStorageUsage, exportFullBackup, restoreFullBackup } from '../lib/db';
+import { GoogleAccountProfile } from '../lib/googleDrive';
 import { GoogleSignInButton } from './PasswordProtectionModals';
+import { BrandLogo } from './BrandLogo';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface SettingsViewProps {
   settings: AppSettings;
   trashedCount: number;
   lockedCount?: number;
-  googleUser?: User | null;
+  googleUser?: GoogleAccountProfile | null;
   googleNeedsAuth?: boolean;
   signingInGoogle?: boolean;
+  googleAuthError?: string | null;
   onGoogleSignIn?: () => void;
   onGoogleSignOut?: () => void;
   onOpenGoogleDriveVault?: () => void;
@@ -52,6 +55,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   googleUser,
   googleNeedsAuth = true,
   signingInGoogle = false,
+  googleAuthError,
   onGoogleSignIn,
   onGoogleSignOut,
   onOpenGoogleDriveVault,
@@ -536,6 +540,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </>
           )}
         </div>
+        {googleAuthError && (
+          <div className="px-3.5 py-2.5 rounded-xl bg-[var(--danger)]/10 border border-[var(--danger)]/30 text-xs text-[var(--danger)]">
+            {googleAuthError}
+          </div>
+        )}
+      </section>
+
+      {/* 3C. INSTALL APP (PWA) */}
+      <section className="rounded-2xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] p-5 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-3.5 min-w-0">
+          <BrandLogo size={42} className="rounded-2xl" />
+          <div className="min-w-0">
+            <h2 className="font-display font-semibold text-base">Install PRATIK&apos;S INK App</h2>
+            <p className="text-[11px] text-[var(--text-secondary)]">
+              Install as a standalone offline app on Android tablets, iPad, iPhone, or desktop.
+            </p>
+          </div>
+        </div>
+        <PWAInstallButton
+          showAlwaysInSettings
+          onInstalled={() => onNotify("PRATIK'S INK installed on your device.")}
+        />
       </section>
 
       {/* 4. STORAGE & BACKUP */}

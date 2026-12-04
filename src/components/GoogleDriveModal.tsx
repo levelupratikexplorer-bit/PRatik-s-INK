@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { User } from 'firebase/auth';
 import {
   CheckCircle2,
   Cloud,
   CloudDownload,
   CloudUpload,
+  Copy,
   ExternalLink,
   FileText,
   FolderSync,
@@ -18,11 +18,13 @@ import {
 import { InkDocument } from '../types/ink';
 import {
   DriveFileSummary,
+  GoogleAccountProfile,
   deleteDriveFile,
   downloadDriveFileBlob,
   ensureInkDriveFolder,
   findDriveFileByName,
   getAccessToken,
+  getFirebaseProjectId,
   listInkDriveFiles,
   overwriteDriveFile,
   uploadNewDriveFile,
@@ -35,9 +37,10 @@ interface GoogleDriveModalProps {
   open: boolean;
   initialTab?: 'save-doc' | 'vault';
   targetDoc?: InkDocument | null;
-  googleUser: User | null;
+  googleUser: GoogleAccountProfile | null;
   needsAuth: boolean;
   signingIn: boolean;
+  authError?: string | null;
   onGoogleSignIn: () => Promise<string | null>;
   onGoogleSignOut: () => Promise<void>;
   onClose: () => void;
@@ -60,6 +63,7 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({
   googleUser,
   needsAuth,
   signingIn,
+  authError,
   onGoogleSignIn,
   onGoogleSignOut,
   onClose,
@@ -549,9 +553,54 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
-          {errorMsg && (
-            <div className="px-3.5 py-2.5 rounded-xl bg-[var(--danger)]/10 border border-[var(--danger)]/30 text-xs text-[var(--danger)]">
-              {errorMsg}
+          {(errorMsg || authError) && (
+            <div className="px-3.5 py-3 rounded-xl bg-[var(--danger)]/10 border border-[var(--danger)]/30 text-xs text-[var(--danger)] space-y-2.5">
+              <div className="font-medium leading-relaxed">{errorMsg || authError}</div>
+              {(errorMsg || authError || '').toLowerCase().includes('domain') && (
+                <div className="space-y-2 pt-1 border-t border-[var(--danger)]/20 text-[11px] text-[var(--text-secondary)]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      Project: <span className="font-mono-tech">{getFirebaseProjectId()}</span> · Domain:{' '}
+                      <span className="font-mono-tech text-[var(--text-primary)]">
+                        {typeof window !== 'undefined' ? window.location.hostname : ''}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (typeof window !== 'undefined' && navigator.clipboard) {
+                          navigator.clipboard.writeText(window.location.hostname);
+                          onNotify(`Copied "${window.location.hostname}"`);
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-[var(--text-primary)] font-medium inline-flex items-center gap-1"
+                    >
+                      <Copy className="w-3 h-3" />
+                      Copy Domain
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <a
+                      href={`https://console.firebase.google.com/project/${encodeURIComponent(getFirebaseProjectId())}/authentication/settings`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-2.5 py-1 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--accent)] font-medium inline-flex items-center gap-1"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      Firebase Authorized Domains
+                    </a>
+                    <a
+                      href={`https://console.cloud.google.com/apis/credentials?project=${encodeURIComponent(getFirebaseProjectId())}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-2.5 py-1 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--accent)] font-medium inline-flex items-center gap-1"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      Google Cloud OAuth Origins
+                    </a>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

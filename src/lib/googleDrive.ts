@@ -21,6 +21,15 @@ provider.setCustomParameters({ prompt: 'select_account' });
 let isSigningIn = false;
 // Access token is cached strictly in JS memory (never localStorage or sessionStorage).
 let cachedAccessToken: string | null = null;
+let cachedProfile: GoogleAccountProfile | null = null;
+
+export interface GoogleAccountProfile {
+  uid: string;
+  displayName: string | null;
+  email: string | null;
+  photoURL: string | null;
+  authProvider?: 'firebase' | 'gis';
+}
 
 export interface DriveFileSummary {
   id: string;
@@ -31,35 +40,265 @@ export interface DriveFileSummary {
   webViewLink?: string;
 }
 
+interface GisTokenResponse {
+  access_token?: string;
+  error?: string;
+  error_description?: string;
+}
+
+interface GisGlobal {
+  accounts?: {
+    oauth2?: {
+      initTokenClient: (config: {
+        client_id: string;
+        scope: string;
+        prompt?: string;
+        callback: (resp: GisTokenResponse) => void;
+        error_callback?: (err: { type?: string; message?: string }) => void;
+      }) => { requestAccessToken: (opts?: { prompt?: string }) => void };
+      revoke?: (token: string, done?: () => void) => void;
+    };
+  };
+}
+
+let gisScriptPromise: Promise<void> | null = null;
+
+function loadGoogleIdentityScript(): Promise<void> {
+  if (typeof window === 'undefined') {
+    return Promise.reject(new Error('Google Sign-In is only available in a browser.'));
+  }
+  const win = window as unknown as { google?: GisGlobal };
+  if (win.google?.accounts?.oauth2) {
+    return Promise.resolve();
+  }
+  if (gisScriptPromise) return gisScriptPromise;
+
+  gisScriptPromise = new Promise<void>((resolve, reject) => {
+    const existing = document.querySelector<HTMLScriptElement>(
+      'script[src="https://accounts.google.com/gsi/client"]'
+    );
+    if (existing) {
+      existing.addEventListener('load', () => resolve(), { once: true });
+      existing.addEventListener(
+        'error',
+        () => reject(new Error('Could not load Google Identity script.')),
+        { once: true }
+      );
+      return;
+    }
+
+    const script = document.createElement('script');
+    script.src = 'https://accounts.google.com/gsi/client';
+    script.async = true;
+    script.defer = true;
+    script.onload = () => resolve();
+    script.onerror = () => {
+      gisScriptPromise = null;
+      reject(new Error('Could not load Google Sign-In script from accounts.google.com.'));
+    };
+    document.head.appendChild(script);
+  });
+
+  return gisScriptPromise;
+}
+
+function toProfile(user: User): GoogleAccountProfile {
+  return {
+    uid: user.uid,
+    displayName: user.displayName,
+    email: user.email,
+    photoURL: user.photoURL,
+    authProvider: 'firebase',
+  };
+}
+
+async function fetchDriveUserProfile(token: string): Promise<GoogleAccountProfile> {
+  try {
+    const res = await fetch(
+      'https://www.googleapis.com/drive/v3/about?fields=user(displayName,emailAddress,photoLink)',
+      {
+        headers: { Authorization: `Bearer ${token}` },
+      }
+    );
+    if (res.ok) {
+      const data = (await res.json()) as {
+        user?: { displayName?: string; emailAddress?: string; photoLink?: string };
+      };
+      if (data.user) {
+        return {
+          uid: data.user.emailAddress || 'gis-user',
+          displayName: data.user.displayName || data.user.emailAddress || 'Google Account',
+          email: data.user.emailAddress || null,
+          photoURL: data.user.photoLink || null,
+          authProvider: 'gis',
+        };
+      }
+    }
+  } catch {
+    // Ignore optional profile lookup failures; Drive token itself is still valid.
+  }
+  return {
+    uid: 'gis-user',
+    displayName: 'Google Account',
+    email: null,
+    photoURL: null,
+    authProvider: 'gis',
+  };
+}
+
+async function signInWithGisFallback(): Promise<{
+  user: GoogleAccountProfile;
+  accessToken: string;
+}> {
+  const clientId = (firebaseConfig as { oAuthClientId?: string }).oAuthClientId;
+  if (!clientId) {
+    throw new Error('Google OAuth Client ID is missing in firebase-applet-config.json.');
+  }
+
+  await loadGoogleIdentityScript();
+  const win = window as unknown as { google?: GisGlobal };
+  const oauth2 = win.google?.accounts?.oauth2;
+  if (!oauth2) {
+    throw new Error('Google Identity Services could not initialize.');
+  }
+
+  const token = await new Promise<string>((resolve, reject) => {
+    const client = oauth2.initTokenClient({
+      client_id: clientId,
+      scope: SCOPES.join(' '),
+      prompt: 'select_account',
+      callback: (resp: GisTokenResponse) => {
+        if (resp.error || !resp.access_token) {
+          reject(
+            new Error(resp.error_description || resp.error || 'Google authorization failed.')
+          );
+          return;
+        }
+        resolve(resp.access_token);
+      },
+      error_callback: (err) => {
+        reject(new Error(err.message || err.type || 'Google Sign-In popup could not open.'));
+      },
+    });
+    client.requestAccessToken({ prompt: 'select_account' });
+  });
+
+  cachedAccessToken = token;
+  const profile = await fetchDriveUserProfile(token);
+  cachedProfile = profile;
+  return { user: profile, accessToken: token };
+}
+
+export function formatGoogleAuthError(err: unknown): string {
+  const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: string }).code || '')
+      : '';
+  const rawMessage = err instanceof Error ? err.message : String(err || 'Google Sign-In failed.');
+
+  if (
+    code === 'auth/unauthorized-domain' ||
+    code === 'auth/unauthorized-continue-uri' ||
+    rawMessage.includes('unauthorized-domain') ||
+    rawMessage.includes('redirect_uri_mismatch') ||
+    rawMessage.includes('origin_mismatch')
+  ) {
+    return `Domain "${host}" is not authorized for Google Sign-In on Firebase project "${firebaseConfig.projectId}". Add "${host}" to Firebase Authentication -> Authorized domains and Google Cloud OAuth Authorized JavaScript origins.`;
+  }
+
+  if (code === 'auth/popup-blocked' || rawMessage.includes('popup_failed_to_open')) {
+    return 'Google Sign-In popup was blocked by the browser. Please allow popups for this site and try again.';
+  }
+
+  if (code === 'auth/popup-closed-by-user' || rawMessage.includes('popup_closed')) {
+    return 'Google Sign-In window was closed before completing login.';
+  }
+
+  if (code === 'auth/operation-not-allowed') {
+    return `Google Sign-In provider is not enabled in Firebase Authentication for project "${firebaseConfig.projectId}".`;
+  }
+
+  return rawMessage;
+}
+
+export function getFirebaseProjectId(): string {
+  return firebaseConfig.projectId;
+}
+
 export function initGoogleAuth(
-  onAuthSuccess?: (user: User, token: string) => void,
-  onAuthFailure?: (cachedUser: User | null) => void
+  onAuthSuccess?: (user: GoogleAccountProfile, token: string) => void,
+  onAuthFailure?: (cachedUser: GoogleAccountProfile | null) => void
 ) {
+  if (typeof window !== 'undefined') {
+    loadGoogleIdentityScript().catch(() => undefined);
+  }
   return onAuthStateChanged(auth, (user: User | null) => {
     if (user) {
+      const profile = toProfile(user);
+      cachedProfile = profile;
       if (cachedAccessToken) {
-        onAuthSuccess?.(user, cachedAccessToken);
+        onAuthSuccess?.(profile, cachedAccessToken);
       } else if (!isSigningIn) {
         cachedAccessToken = null;
-        onAuthFailure?.(user);
+        onAuthFailure?.(profile);
       }
-    } else {
+    } else if (cachedAccessToken && cachedProfile?.authProvider === 'gis') {
+      onAuthSuccess?.(cachedProfile, cachedAccessToken);
+    } else if (!isSigningIn) {
       cachedAccessToken = null;
+      cachedProfile = null;
       onAuthFailure?.(null);
     }
   });
 }
 
-export async function signInWithGoogle(): Promise<{ user: User; accessToken: string }> {
+export async function signInWithGoogle(): Promise<{
+  user: GoogleAccountProfile;
+  accessToken: string;
+}> {
   try {
     isSigningIn = true;
-    const result = await signInWithPopup(auth, provider);
-    const credential = GoogleAuthProvider.credentialFromResult(result);
-    if (!credential?.accessToken) {
-      throw new Error('Google sign-in succeeded but no Drive access token was granted.');
+    try {
+      const result = await signInWithPopup(auth, provider);
+      const credential = GoogleAuthProvider.credentialFromResult(result);
+      if (!credential?.accessToken) {
+        throw new Error('Google sign-in succeeded but no Drive access token was granted.');
+      }
+      cachedAccessToken = credential.accessToken;
+      const profile = toProfile(result.user);
+      cachedProfile = profile;
+      return { user: profile, accessToken: cachedAccessToken };
+    } catch (firebaseErr: unknown) {
+      const code =
+        typeof firebaseErr === 'object' && firebaseErr !== null && 'code' in firebaseErr
+          ? String((firebaseErr as { code?: string }).code || '')
+          : '';
+      const msg = firebaseErr instanceof Error ? firebaseErr.message : '';
+      const shouldFallbackToGis =
+        code === 'auth/unauthorized-domain' ||
+        code === 'auth/unauthorized-continue-uri' ||
+        code === 'auth/operation-not-allowed' ||
+        code === 'auth/internal-error' ||
+        msg.includes('unauthorized-domain');
+
+      if (!shouldFallbackToGis) {
+        throw new Error(formatGoogleAuthError(firebaseErr));
+      }
+
+      try {
+        return await signInWithGisFallback();
+      } catch (gisErr) {
+        const gisMsg = gisErr instanceof Error ? gisErr.message : String(gisErr || '');
+        if (
+          code === 'auth/unauthorized-domain' &&
+          (gisMsg.includes('popup_closed') || gisMsg.includes('popup_failed_to_open'))
+        ) {
+          throw new Error(formatGoogleAuthError(firebaseErr));
+        }
+        throw new Error(formatGoogleAuthError(gisErr || firebaseErr));
+      }
     }
-    cachedAccessToken = credential.accessToken;
-    return { user: result.user, accessToken: cachedAccessToken };
   } finally {
     isSigningIn = false;
   }
@@ -74,7 +313,13 @@ export function clearAccessToken(): void {
 }
 
 export async function signOutGoogle(): Promise<void> {
+  const tokenToRevoke = cachedAccessToken;
   cachedAccessToken = null;
+  cachedProfile = null;
+  if (typeof window !== 'undefined' && tokenToRevoke) {
+    const win = window as unknown as { google?: GisGlobal };
+    win.google?.accounts?.oauth2?.revoke?.(tokenToRevoke);
+  }
   await signOut(auth);
 }
 

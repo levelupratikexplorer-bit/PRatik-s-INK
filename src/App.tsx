@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { User } from 'firebase/auth';
 import {
   BookOpen,
   BookOpenCheck,
@@ -80,7 +79,11 @@ import {
   WorkspaceLockScreen,
 } from './components/PasswordProtectionModals';
 import { GoogleDriveModal } from './components/GoogleDriveModal';
+import { BrandLogo } from './components/BrandLogo';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import {
+  GoogleAccountProfile,
   getAccessToken,
   initGoogleAuth,
   signInWithGoogle,
@@ -144,9 +147,10 @@ export default function App() {
   const [passwordModalRequest, setPasswordModalRequest] = useState<PasswordModalRequest | null>(null);
 
   // Google Sign-In & Drive State (OAuth access token kept in memory inside googleDrive.ts)
-  const [googleUser, setGoogleUser] = useState<User | null>(null);
+  const [googleUser, setGoogleUser] = useState<GoogleAccountProfile | null>(null);
   const [googleNeedsAuth, setGoogleNeedsAuth] = useState(true);
   const [signingInGoogle, setSigningInGoogle] = useState(false);
+  const [googleAuthError, setGoogleAuthError] = useState<string | null>(null);
   const [driveModalState, setDriveModalState] = useState<{
     open: boolean;
     tab: 'save-doc' | 'vault';
@@ -959,6 +963,7 @@ export default function App() {
 
   const handleGoogleSignInAction = async (): Promise<string | null> => {
     setSigningInGoogle(true);
+    setGoogleAuthError(null);
     try {
       const res = await signInWithGoogle();
       setGoogleUser(res.user);
@@ -974,7 +979,12 @@ export default function App() {
       notify(`Signed in with Google (${res.user.email || 'Connected'})`);
       return res.accessToken;
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Google Sign-In was cancelled or failed.');
+      const msg = err instanceof Error ? err.message : 'Google Sign-In was cancelled or failed.';
+      setGoogleAuthError(msg);
+      notify(msg);
+      if (!driveModalState.open && activeNav !== 'settings') {
+        setDriveModalState({ open: true, tab: 'vault', targetDoc: null });
+      }
       return null;
     } finally {
       setSigningInGoogle(false);
@@ -985,6 +995,7 @@ export default function App() {
     await signOutGoogle();
     setGoogleUser(null);
     setGoogleNeedsAuth(true);
+    setGoogleAuthError(null);
     notify('Signed out of Google Drive.');
   };
 
@@ -1124,6 +1135,7 @@ export default function App() {
         googleUser={googleUser}
         needsAuth={googleNeedsAuth || !getAccessToken()}
         signingIn={signingInGoogle}
+        authError={googleAuthError}
         onGoogleSignIn={handleGoogleSignInAction}
         onGoogleSignOut={handleGoogleSignOutAction}
         onClose={() => setDriveModalState({ open: false, tab: 'vault', targetDoc: null })}
@@ -1150,6 +1162,8 @@ export default function App() {
         }}
         onNotify={(m) => notify(m)}
       />
+
+      <OfflineIndicator />
 
       {toast && (
         <div className="fixed bottom-16 md:bottom-6 right-4 z-[70] px-4 py-2.5 rounded-full bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs font-medium shadow-xl flex items-center gap-3">
@@ -1229,9 +1243,7 @@ export default function App() {
             {/* Sidebar Toggle + Brand */}
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-8 h-8 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] flex items-center justify-center font-display font-extrabold text-xs shrink-0">
-                  PI
-                </div>
+                <BrandLogo size={34} />
                 <div className="min-w-0">
                   <div className="font-display font-bold text-sm tracking-tight truncate">
                     PRATIK&apos;S INK
@@ -1354,6 +1366,11 @@ export default function App() {
               />
             )}
 
+            <PWAInstallButton
+              className="w-full py-2 text-[11px]"
+              onInstalled={() => notify("PRATIK'S INK installed on your device.")}
+            />
+
             <div className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] flex items-center justify-between text-[11px]">
               <span className="flex items-center gap-1.5 text-[var(--text-secondary)]">
                 <HardDrive className="w-3.5 h-3.5 text-[var(--accent)]" />
@@ -1430,7 +1447,10 @@ export default function App() {
         >
           <Menu className="w-5 h-5" />
         </button>
-        <span className="font-display font-bold text-sm tracking-tight">PRATIK&apos;S INK</span>
+        <div className="flex items-center gap-2">
+          <BrandLogo size={26} />
+          <span className="font-display font-bold text-sm tracking-tight">PRATIK&apos;S INK</span>
+        </div>
         <button
           onClick={() => setSearchOpen(true)}
           className="min-h-[44px] min-w-[44px] -mr-2 flex items-center justify-center"
@@ -1449,7 +1469,10 @@ export default function App() {
           />
           <div className="relative w-72 max-w-[82vw] bg-[var(--bg-secondary)] h-full border-r border-[var(--border-subtle)] flex flex-col z-10">
             <div className="p-4 border-b border-[var(--border-subtle)] flex items-center justify-between">
-              <span className="font-display font-bold text-sm">PRATIK&apos;S INK</span>
+              <div className="flex items-center gap-2.5">
+                <BrandLogo size={28} />
+                <span className="font-display font-bold text-sm">PRATIK&apos;S INK</span>
+              </div>
               <button
                 onClick={() => setMobileDrawerOpen(false)}
                 className="p-2 rounded-lg text-[var(--text-secondary)]"
@@ -1520,6 +1543,13 @@ export default function App() {
                   className="w-full py-2"
                 />
               )}
+              <PWAInstallButton
+                className="w-full py-2"
+                onInstalled={() => {
+                  setMobileDrawerOpen(false);
+                  notify("PRATIK'S INK installed on your device.");
+                }}
+              />
               <button
                 onClick={() => {
                   setMobileDrawerOpen(false);
@@ -1554,6 +1584,10 @@ export default function App() {
               Show Sidebar
             </button>
             <div className="flex items-center gap-2">
+              <PWAInstallButton
+                className="py-1.5"
+                onInstalled={() => notify("PRATIK'S INK installed on your device.")}
+              />
               <button
                 onClick={() => setDriveModalState({ open: true, tab: 'vault', targetDoc: null })}
                 className="px-3 py-1.5 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-xs font-medium flex items-center gap-1.5 hover:border-[var(--accent)]"
@@ -1717,6 +1751,7 @@ export default function App() {
             googleUser={googleUser}
             googleNeedsAuth={googleNeedsAuth || !getAccessToken()}
             signingInGoogle={signingInGoogle}
+            googleAuthError={googleAuthError}
             onGoogleSignIn={handleGoogleSignInAction}
             onGoogleSignOut={handleGoogleSignOutAction}
             onOpenGoogleDriveVault={() =>

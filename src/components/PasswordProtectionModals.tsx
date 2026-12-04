@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Eye, EyeOff, KeyRound, Lock, ShieldCheck, Unlock, X } from 'lucide-react';
 import { AppSettings } from '../types/ink';
 import { hashPassword, verifyPassword } from '../lib/security';
+import { BrandLogo } from './BrandLogo';
 
 export const GoogleSignInButton: React.FC<{
   onClick: () => void;
@@ -409,8 +410,11 @@ export const WorkspaceLockScreen: React.FC<WorkspaceLockScreenProps> = ({
   return (
     <div className="min-h-screen bg-[var(--bg-main)] text-[var(--text-primary)] flex items-center justify-center p-6">
       <div className="w-full max-w-sm rounded-3xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] p-6 text-center space-y-5 shadow-2xl">
-        <div className="w-12 h-12 mx-auto rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)] flex items-center justify-center">
-          <Lock className="w-5 h-5" />
+        <div className="relative w-fit mx-auto">
+          <BrandLogo size={56} className="rounded-2xl" />
+          <span className="absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] border-2 border-[var(--bg-secondary)] flex items-center justify-center shadow">
+            <Lock className="w-3 h-3" />
+          </span>
         </div>
         <div>
           <h1 className="font-display font-bold text-lg">PRATIK&apos;S INK</h1>
